@@ -36,6 +36,7 @@
 - Created `src/xpass_line/viz/video_overlay.py` using OpenCV to draw pass arrows, target markers, and `0-100` score badges on video frames.
 - Created `src/xpass_line/pipelines/run_video_overlay.py` with a modular `PossessionProvider` interface and CLI entrypoint (`--input-video`, `--output-video`, `--calibration`, `--mode`, `--top-k`).
 
-### Step 7: Passing-Lane & Detector Integration (Next)
-- Plug real player detection/tracking outputs into `PossessionProvider`.
+### Step 7: Passing-Lane & Detector Integration (In Progress)
+- Added YOLOv8 + ByteTrack player and ball detection, team clustering, carrier association, and tactical-frame filtering in `src/xpass_line/vision/detector_tracker.py`.
+- Integrate detector outputs into `PossessionProvider`.
 - Add passing-lane corridor defender counts between carrier and receiver.
