@@ -31,6 +31,11 @@
 - Created `src/xpass_line/viz/pitch_2d.py` using `matplotlib` to render a `105m x 68m` pitch with penalty boxes, center circle, defenders, teammates, highlighted ball carrier, colored pass arrows, and score labels.
 - Verified `"attacking"` vs `"control"` score shifts and PNG generation via `experiments/step5_plot_check.py`.
 
-### Step 6: Passing-Lane & Geometric Pressure Features (Next)
-- Add corridor/cone defender counts between carrier and receiver.
-- Incorporate receiver orientation and sideline/endline proximity.
+### Step 6: Video Overlay Pipeline (Done)
+- Created `src/xpass_line/vision/homography.py` for pitch-to-pixel homography estimation, keypoint loading, and coordinate projection.
+- Created `src/xpass_line/viz/video_overlay.py` using OpenCV to draw pass arrows, target markers, and `0-100` score badges on video frames.
+- Created `src/xpass_line/pipelines/run_video_overlay.py` with a modular `PossessionProvider` interface and CLI entrypoint (`--input-video`, `--output-video`, `--calibration`, `--mode`, `--top-k`).
+
+### Step 7: Passing-Lane & Detector Integration (Next)
+- Plug real player detection/tracking outputs into `PossessionProvider`.
+- Add passing-lane corridor defender counts between carrier and receiver.
