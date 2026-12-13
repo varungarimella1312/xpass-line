@@ -6,22 +6,51 @@ from xpass_line.features.pass_features import (
     compute_pass_features,
 )
 from xpass_line.models.pass_scorer import (
+    DEFAULT_XT_GAIN_SCALE,
     FEATURE_COLUMNS,
+    TACTICAL_MODE_WEIGHTS,
     PassScorerResult,
+    TacticalMode,
     generate_synthetic_passes,
     predict_pass_probabilities,
+    score_candidate_passes,
     train_pass_scorer,
 )
+from xpass_line.pitch.expected_threat import (
+    DEFAULT_XT_GRID,
+    XT_COLS,
+    XT_ROWS,
+    attach_xt_features,
+    build_xt_grid,
+    compute_delta_xt,
+    coords_to_grid_indices,
+    xt,
+)
+from xpass_line.viz.pitch_2d import draw_pitch, plot_tactical_pass_map
 
 __all__ = [
+    "DEFAULT_XT_GAIN_SCALE",
+    "DEFAULT_XT_GRID",
     "FEATURE_COLUMNS",
     "PITCH_LENGTH",
     "PITCH_WIDTH",
     "PRESSURE_RADIUS_M",
     "PassScorerResult",
     "PlayerState",
+    "TACTICAL_MODE_WEIGHTS",
+    "TacticalMode",
+    "XT_COLS",
+    "XT_ROWS",
+    "attach_xt_features",
+    "build_xt_grid",
+    "compute_delta_xt",
     "compute_pass_features",
+    "coords_to_grid_indices",
+    "draw_pitch",
     "generate_synthetic_passes",
+    "plot_tactical_pass_map",
     "predict_pass_probabilities",
+    "score_candidate_passes",
     "train_pass_scorer",
+    "xt",
 ]

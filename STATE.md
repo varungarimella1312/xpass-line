@@ -21,9 +21,16 @@
 - Train and evaluate `LogisticRegression` with accuracy and Brier score.
 - Verify end-to-end inference on a realistic attacking frame (`A1` at `(74.2, 58.8)`).
 
-### Step 4: Passing-Lane & Geometric Pressure Features (Next)
+### Step 4: 16x12 Expected Threat (xT) Grid (Done)
+- Implemented a smooth `16x12` Expected Threat surface over the `105.0m x 68.0m` pitch in `src/xpass_line/pitch/expected_threat.py`.
+- Added `(col, row)` coordinate mapping, `xt(x, y)` lookup, `compute_delta_xt`, and `attach_xt_features` (`zone_xt_start`, `zone_xt_end`, `delta_xt`).
+- Verified forward pass threat ranking with `experiments/step4_xt_check.py`.
+
+### Step 5: Tactical Mode Scoring & 2D Pitch Visualization (Done)
+- Updated `src/xpass_line/models/pass_scorer.py` with `score_candidate_passes` supporting `"attacking"`, `"balanced"`, and `"control"` modes to combine `p_complete` and `p_complete * max(0, delta_xt)` into a `0-100` `pass_score`.
+- Created `src/xpass_line/viz/pitch_2d.py` using `matplotlib` to render a `105m x 68m` pitch with penalty boxes, center circle, defenders, teammates, highlighted ball carrier, colored pass arrows, and score labels.
+- Verified `"attacking"` vs `"control"` score shifts and PNG generation via `experiments/step5_plot_check.py`.
+
+### Step 6: Passing-Lane & Geometric Pressure Features (Next)
 - Add corridor/cone defender counts between carrier and receiver.
 - Incorporate receiver orientation and sideline/endline proximity.
-
-### Step 5: Tactical Mode & Expected Threat Scoring (Planned)
-- Combine completion probability with forward progression (`dx`) and zone value to score line-breaking passes under configurable tactical modes.

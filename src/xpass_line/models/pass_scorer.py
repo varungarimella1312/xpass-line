@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -14,6 +15,16 @@ FEATURE_COLUMNS: tuple[str, ...] = (
     "pass_dist",
     "defenders_within_6m",
 )
+
+TacticalMode = Literal["attacking", "balanced", "control"]
+
+TACTICAL_MODE_WEIGHTS: dict[TacticalMode, tuple[float, float]] = {
+    "attacking": (0.30, 0.70),
+    "balanced": (0.55, 0.45),
+    "control": (0.85, 0.15),
+}
+
+DEFAULT_XT_GAIN_SCALE: float = 0.12
 
 
 @dataclass(frozen=True)
@@ -111,3 +122,32 @@ def predict_pass_probabilities(
     scored = candidate_features.copy()
     scored["p_complete"] = model.predict_proba(scored[list(FEATURE_COLUMNS)])[:, 1]
     return scored.sort_values(by="p_complete", ascending=False).reset_index(drop=True)
+
+
+def score_candidate_passes(
+    candidate_features: pd.DataFrame,
+    mode: TacticalMode = "balanced",
+    xt_gain_scale: float = DEFAULT_XT_GAIN_SCALE,
+) -> pd.DataFrame:
+    """Combine completion probability and xT gain into a 0-100 tactical pass score."""
+    if mode not in TACTICAL_MODE_WEIGHTS:
+        valid_modes = ", ".join(sorted(TACTICAL_MODE_WEIGHTS))
+        raise ValueError(f"Unsupported tactical mode '{mode}'. Choose from: {valid_modes}.")
+
+    if "p_complete" not in candidate_features.columns or "delta_xt" not in candidate_features.columns:
+        raise ValueError("candidate_features must include 'p_complete' and 'delta_xt' columns.")
+
+    retention_weight, threat_weight = TACTICAL_MODE_WEIGHTS[mode]
+    scored = candidate_features.copy()
+
+    p_complete = np.clip(scored["p_complete"].to_numpy(dtype=float), 0.0, 1.0)
+    positive_delta_xt = np.maximum(0.0, scored["delta_xt"].to_numpy(dtype=float))
+    expected_xt_gain = p_complete * positive_delta_xt
+
+    normalized_threat = np.clip(expected_xt_gain / xt_gain_scale, 0.0, 1.0)
+    combined_score = retention_weight * p_complete + threat_weight * normalized_threat
+
+    scored["expected_xt_gain"] = expected_xt_gain
+    scored["tactical_mode"] = mode
+    scored["pass_score"] = np.round(100.0 * np.clip(combined_score, 0.0, 1.0), 2)
+    return scored.sort_values(by="pass_score", ascending=False).reset_index(drop=True)
