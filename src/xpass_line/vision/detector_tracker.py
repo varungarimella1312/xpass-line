@@ -13,6 +13,11 @@ from ultralytics.engine.results import Results
 Device = Literal["mps", "cuda", "cpu"]
 PLAYER_CONFIDENCE_THRESHOLD = 0.25
 MAX_TEAM_COLOR_DISTANCE_LAB = 48.0
+MAX_LOW_SATURATION_COLOR_DISTANCE_LAB = 44.0
+MAX_NEUTRAL_COLOR_DISTANCE_LAB = 40.0
+LOW_SATURATION_THRESHOLD = 45.0
+EXTREME_VALUE_DARK_THRESHOLD = 75.0
+EXTREME_VALUE_LIGHT_THRESHOLD = 190.0
 MAX_BALL_HOLDOVER_FRAMES = 8
 CARRIER_SWITCH_CONFIRMATION_FRAMES = 3
 MAX_CARRIER_HOLDOVER_FRAMES = 10
@@ -26,6 +31,7 @@ class PlayerDetection:
     track_id: int
     foot_pixel: tuple[int, int]
     team_id: int
+    box: tuple[int, int, int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,13 @@ class _TrackedPlayer:
     track_id: int
     box: tuple[int, int, int, int]
     foot_pixel: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class _JerseyColor:
+    lab: tuple[float, float, float]
+    saturation: float
+    value: float
 
 
 class DetectorTracker:
@@ -337,11 +350,14 @@ class DetectorTracker:
 
         lab_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
         hsv_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        colors = [
+        jersey_colors = [
             self._jersey_color(player.box, lab_frame, hsv_frame)
             for player in players
         ]
-        color_array = np.asarray(colors, dtype=np.float64)
+        color_array = np.asarray(
+            [color.lab for color in jersey_colors],
+            dtype=np.float64,
+        )
         if self._team_color_centroids is None and np.unique(color_array, axis=0).shape[0] >= 2:
             self._team_color_centroids = self._cluster_team_centroids(color_array)
         if self._team_color_centroids is None:
@@ -352,11 +368,24 @@ class DetectorTracker:
             axis=2,
         )
         assigned_players: list[PlayerDetection] = []
-        for player, player_distances in zip(players, distances, strict=True):
+        for player, jersey_color, player_distances in zip(
+            players,
+            jersey_colors,
+            distances,
+            strict=True,
+        ):
             nearest_team_id = int(np.argmin(player_distances))
             stable_team_id = self._track_team_ids.get(player.track_id)
             team_id = nearest_team_id if stable_team_id is None else stable_team_id
-            if player_distances[team_id] > MAX_TEAM_COLOR_DISTANCE_LAB:
+            color_distance_limit = MAX_TEAM_COLOR_DISTANCE_LAB
+            if jersey_color.saturation < LOW_SATURATION_THRESHOLD:
+                color_distance_limit = MAX_LOW_SATURATION_COLOR_DISTANCE_LAB
+                if (
+                    jersey_color.value <= EXTREME_VALUE_DARK_THRESHOLD
+                    or jersey_color.value >= EXTREME_VALUE_LIGHT_THRESHOLD
+                ):
+                    color_distance_limit = MAX_NEUTRAL_COLOR_DISTANCE_LAB
+            if player_distances[team_id] > color_distance_limit:
                 continue
             self._track_team_ids[player.track_id] = team_id
             assigned_players.append(
@@ -364,6 +393,7 @@ class DetectorTracker:
                     track_id=player.track_id,
                     foot_pixel=player.foot_pixel,
                     team_id=team_id,
+                    box=player.box,
                 )
             )
         return assigned_players
@@ -394,7 +424,7 @@ class DetectorTracker:
         box: tuple[int, int, int, int],
         lab_frame: np.ndarray,
         hsv_frame: np.ndarray,
-    ) -> tuple[float, float, float]:
+    ) -> _JerseyColor:
         image_height, image_width = lab_frame.shape[:2]
         x1, y1, x2, y2 = box
         width = x2 - x1
@@ -406,14 +436,22 @@ class DetectorTracker:
         lab_crop = lab_frame[top:bottom, left:right]
         hsv_crop = hsv_frame[top:bottom, left:right]
         if lab_crop.size == 0:
-            return 0.0, 0.0, 0.0
+            return _JerseyColor((0.0, 0.0, 0.0), 0.0, 0.0)
 
         saturated_pixels = (hsv_crop[:, :, 1] >= 35) & (hsv_crop[:, :, 2] >= 30)
         selected_pixels = lab_crop[saturated_pixels]
         if selected_pixels.size == 0:
             selected_pixels = lab_crop.reshape(-1, 3)
         color = np.median(selected_pixels, axis=0)
-        return float(color[0]), float(color[1]), float(color[2])
+        return _JerseyColor(
+            lab=(
+                float(color[0]),
+                float(color[1]),
+                float(color[2]),
+            ),
+            saturation=float(np.median(hsv_crop[:, :, 1])),
+            value=float(np.median(hsv_crop[:, :, 2])),
+        )
 
     def _compare_histogram(self, frame: np.ndarray) -> float | None:
         hsv_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)

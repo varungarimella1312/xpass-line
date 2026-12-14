@@ -1,7 +1,7 @@
 import argparse
 import csv
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, TextIO
 
@@ -42,6 +42,20 @@ from xpass_line.viz.video_overlay import PixelCoordinateSmoother, draw_pass_over
 
 
 FRAME_HISTOGRAM_CORRELATION_THRESHOLD = 0.5
+TOUCHLINE_MARGIN_METERS = 1.25
+BALL_CONTEST_DISTANCE_METERS = 10.0
+TOUCHLINE_OFFICIAL_DISTANCE_METERS = 15.0
+TOUCHLINE_OFFICIAL_CONFIRMATION_FRAMES = 15
+MIN_TRACK_CONFIRMATION_FRAMES = 3
+MIN_PITCH_X_METERS = -3.0
+MAX_PITCH_X_METERS = 108.0
+MIN_PITCH_Y_METERS = -3.0
+MAX_PITCH_Y_METERS = 71.0
+GREEN_HUE_MIN = 30
+GREEN_HUE_MAX = 100
+GREEN_SATURATION_MIN = 40
+GREEN_VALUE_MIN = 35
+MIN_GREEN_TURF_RATIO = 0.16
 
 
 @dataclass(frozen=True)
@@ -226,6 +240,156 @@ def _frame_histogram(frame: np.ndarray) -> np.ndarray:
     return histogram
 
 
+class PlayerTrackFilter:
+    """Keep mature, on-pitch players on valid turf and suppress touchline officials."""
+
+    def __init__(self) -> None:
+        self._edge_frame_counts: dict[int, int] = {}
+        self._participating_track_ids: set[int] = set()
+        self._recent_detection_counts: dict[int, int] = {}
+
+    def filter(
+        self,
+        frame: np.ndarray,
+        detections: FrameDetections,
+        homography: np.ndarray,
+    ) -> tuple[FrameDetections, set[int]]:
+        if not detections.is_tactical_frame:
+            self.reset()
+            return detections, set()
+        if not detections.players:
+            self._edge_frame_counts.clear()
+            self._recent_detection_counts.clear()
+            return detections, set()
+
+        inverse_homography = np.linalg.inv(homography)
+        hsv_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        player_pixels = np.asarray(
+            [player.foot_pixel for player in detections.players],
+            dtype=np.float64,
+        )
+        player_positions = project_points(player_pixels, inverse_homography)
+        ball_position = None
+        if detections.ball_pixel is not None:
+            ball_position = project_points(
+                np.asarray([detections.ball_pixel], dtype=np.float64),
+                inverse_homography,
+            )[0]
+
+        updated_counts: dict[int, int] = {}
+        recent_counts: dict[int, int] = {}
+        retained_players: list[PlayerDetection] = []
+        rejected_track_ids: set[int] = set()
+        for player, position in zip(detections.players, player_positions, strict=True):
+            if not self._inside_pitch_bounds(position) or not self._has_green_turf_support(
+                hsv_frame,
+                player,
+            ):
+                rejected_track_ids.add(player.track_id)
+                continue
+
+            recent_detections = self._recent_detection_counts.get(player.track_id, 0) + 1
+            recent_counts[player.track_id] = recent_detections
+            ball_distance = (
+                math.dist(position, ball_position)
+                if ball_position is not None
+                else math.inf
+            )
+            participates = (
+                player.track_id == detections.ball_carrier_id
+                or ball_distance <= BALL_CONTEST_DISTANCE_METERS
+            )
+            if participates:
+                self._participating_track_ids.add(player.track_id)
+
+            near_touchline = (
+                position[1] <= TOUCHLINE_MARGIN_METERS
+                or position[1] >= PITCH_WIDTH - TOUCHLINE_MARGIN_METERS
+            )
+            non_participating_edge_track = (
+                near_touchline
+                and ball_distance >= TOUCHLINE_OFFICIAL_DISTANCE_METERS
+                and player.track_id not in self._participating_track_ids
+            )
+            consecutive_edge_frames = (
+                self._edge_frame_counts.get(player.track_id, 0) + 1
+                if non_participating_edge_track
+                else 0
+            )
+            updated_counts[player.track_id] = consecutive_edge_frames
+            if consecutive_edge_frames >= TOUCHLINE_OFFICIAL_CONFIRMATION_FRAMES:
+                rejected_track_ids.add(player.track_id)
+                continue
+            if recent_detections < MIN_TRACK_CONFIRMATION_FRAMES:
+                rejected_track_ids.add(player.track_id)
+                continue
+            retained_players.append(player)
+
+        self._edge_frame_counts = updated_counts
+        self._recent_detection_counts = recent_counts
+        return replace(detections, players=retained_players), rejected_track_ids
+
+    @staticmethod
+    def _inside_pitch_bounds(position: np.ndarray) -> bool:
+        return (
+            MIN_PITCH_X_METERS <= position[0] <= MAX_PITCH_X_METERS
+            and MIN_PITCH_Y_METERS <= position[1] <= MAX_PITCH_Y_METERS
+        )
+
+    @staticmethod
+    def _has_green_turf_support(
+        hsv_frame: np.ndarray,
+        player: PlayerDetection,
+    ) -> bool:
+        frame_height, frame_width = hsv_frame.shape[:2]
+        foot_x, foot_y = player.foot_pixel
+        regions = [
+            hsv_frame[
+                max(0, foot_y + 1):min(frame_height, foot_y + 15),
+                max(0, foot_x - 12):min(frame_width, foot_x + 13),
+            ]
+        ]
+        if player.box is not None:
+            x1, y1, x2, y2 = player.box
+            torso_bottom = min(frame_height, y1 + int((y2 - y1) * 0.72))
+            lower_body_bottom = min(frame_height, y2)
+            regions.extend(
+                (
+                    hsv_frame[
+                        torso_bottom:lower_body_bottom,
+                        max(0, x1 - 8):max(0, x1),
+                    ],
+                    hsv_frame[
+                        torso_bottom:lower_body_bottom,
+                        min(frame_width, x2):min(frame_width, x2 + 8),
+                    ],
+                )
+            )
+
+        green_pixels = 0
+        total_pixels = 0
+        for region in regions:
+            if region.size == 0:
+                continue
+            green_mask = (
+                (region[:, :, 0] >= GREEN_HUE_MIN)
+                & (region[:, :, 0] <= GREEN_HUE_MAX)
+                & (region[:, :, 1] >= GREEN_SATURATION_MIN)
+                & (region[:, :, 2] >= GREEN_VALUE_MIN)
+            )
+            green_pixels += int(np.count_nonzero(green_mask))
+            total_pixels += int(green_mask.size)
+        return (
+            total_pixels > 0
+            and green_pixels / total_pixels >= MIN_GREEN_TURF_RATIO
+        )
+
+    def reset(self) -> None:
+        self._edge_frame_counts.clear()
+        self._participating_track_ids.clear()
+        self._recent_detection_counts.clear()
+
+
 def _write_pass_scores(
     score_file: TextIO,
     possession_id: int,
@@ -391,6 +555,7 @@ def run_overlay_pipeline(
     possession_id = 0
     last_tactical_frame = True
     coordinate_smoother = PixelCoordinateSmoother()
+    player_track_filter = PlayerTrackFilter()
     previous_frame_histogram: np.ndarray | None = None
     active_possession: PossessionFrame | None = None
     active_scores: pd.DataFrame | None = None
@@ -455,6 +620,7 @@ def run_overlay_pipeline(
                     active_carrier_track_id = None
                     active_player_detections = ()
                     active_possession_key = None
+                    player_track_filter.reset()
                 fallback_homography = calibration_homography_for_frame(
                     frame_index,
                     keyframes,
@@ -463,6 +629,7 @@ def run_overlay_pipeline(
                 possession: PossessionFrame | None = None
                 scores: pd.DataFrame | None = None
                 detections: FrameDetections | None = None
+                rejected_track_ids: set[int] = set()
                 if should_process:
                     if detector is not None:
                         detections = detector.process_frame(frame, frame_index)
@@ -471,6 +638,11 @@ def run_overlay_pipeline(
                         homography = homography_smoother.update(
                             is_tactical_frame=last_tactical_frame,
                             fallback_homography=fallback_homography,
+                        )
+                        detections, rejected_track_ids = player_track_filter.filter(
+                            frame,
+                            detections,
+                            homography,
                         )
                         possession = _detection_to_possession(
                             detections,
@@ -513,6 +685,7 @@ def run_overlay_pipeline(
                             last_tactical_frame
                             and detections.possession_id is not None
                             and detections.possession_id == previous_possession_id
+                            and detections.ball_carrier_id not in rejected_track_ids
                             and active_possession is not None
                         ):
                             possession = active_possession

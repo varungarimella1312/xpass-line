@@ -46,8 +46,12 @@
 - Added `--fallback-carrier` for testing pass scoring when ball/carrier detection is unavailable.
 - Added three-frame carrier-switch confirmation, up to ten tactical-frame possession holdover, and stable possession IDs in pass-score CSV rows and the HUD.
 - Filtered referee/linesman-like outliers with a LAB jersey-color distance limit, rejected weak team clusters, and cached each track's team assignment to prevent tactical-frame flips.
+- Added upper-body HSV saturation/value checks with stricter LAB palette matching for neutral white, grey, and black kits.
+- Added a consecutive-frame touchline-track filter that removes edge-hugging tracks only after they remain away from the ball and have never contested or carried it; ball-involved players stay eligible.
+- Added inverse-homography pitch-bound checks and local HSV green-turf support around feet/lower torso to suppress crowd, advertising, and off-pitch detections before possession scoring or rendering.
+- Require three consecutive valid detections before a track enters possession features or receives a foot ring; existing tactical-frame EMA smoothing reduces pixel jitter.
 - Increased nearest-ball carrier association radius and retained the active possession, defender distance, and pass lanes across brief tactical gaps and stride-skipped frames; a frame histogram cut check clears the carryover before rendering a new shot.
 - Added tactical-frame EMA smoothing for player feet and projected pass endpoints, resetting coordinate history whenever the frame is non-tactical.
 - Reworked tactical video rendering with clipped pixel projections, team-colored foot rings, a carrier/nearest-opponent tag, dark-backed one-decimal score pills, and a semi-transparent mode/possession/best-score HUD.
-- Verified official-color rejection, centroid/track team stability, carrier debounce and holdover, EMA/reset behavior, active overlays across stride gaps, imports, CLI help, and synthetic CSV output.
+- Verified dark/white/grey official-color rejection, centroid/track team stability, pitch/turf rejection, three-frame track maturity, persistent touchline exclusion and ball-participation exemption, carrier debounce and holdover, EMA/reset behavior, active overlays across stride gaps, imports, CLI help, and synthetic CSV output.
 - Add passing-lane corridor defender counts between carrier and receiver.
