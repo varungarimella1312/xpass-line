@@ -53,5 +53,11 @@
 - Increased nearest-ball carrier association radius and retained the active possession, defender distance, and pass lanes across brief tactical gaps and stride-skipped frames; a frame histogram cut check clears the carryover before rendering a new shot.
 - Added tactical-frame EMA smoothing for player feet and projected pass endpoints, resetting coordinate history whenever the frame is non-tactical.
 - Reworked tactical video rendering with clipped pixel projections, team-colored foot rings, a carrier/nearest-opponent tag, dark-backed one-decimal score pills, and a semi-transparent mode/possession/best-score HUD.
+- Added a dark two-panel post-run report at `<output-stem>_summary.png`, with score/xT timelines, clip metrics, profiled top pass windows, and a matching terminal summary table.
+- Added completion percentages to the top-two pass badges and extended tactical carrier holdover to 15 frames for brief ball occlusions.
+- Tuned projected pixel-coordinate EMA smoothing to alpha `0.30` with three-frame coordinate history retention, and held top-K pass targets through up to three tactical score/rank flickers.
+- Refined pass rays and score pills with consistent anti-aliased line weight, carrier-label and goal-line collision avoidance, and frame-clamped text boxes.
+- Added raw plus three-sample EMA timeline series to the summary chart and separated selected top pass windows by at least one second.
 - Verified dark/white/grey official-color rejection, centroid/track team stability, pitch/turf rejection, three-frame track maturity, persistent touchline exclusion and ball-participation exemption, carrier debounce and holdover, EMA/reset behavior, active overlays across stride gaps, imports, CLI help, and synthetic CSV output.
+- Verified summary metrics, empty-report generation, top-two completion badges, 15-frame possession holdover, target flicker retention, bounded badge placement, top-window separation, CLI help, and automatic MP4/CSV/PNG output with a short synthetic video.
 - Add passing-lane corridor defender counts between carrier and receiver.

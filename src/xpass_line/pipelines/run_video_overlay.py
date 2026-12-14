@@ -38,7 +38,12 @@ from xpass_line.vision.homography import (
     load_calibration_keypoints,
     project_points,
 )
-from xpass_line.viz.video_overlay import PixelCoordinateSmoother, draw_pass_overlay
+from xpass_line.viz.clip_summary import generate_clip_summary, print_clip_summary
+from xpass_line.viz.video_overlay import (
+    PassTargetStabilizer,
+    PixelCoordinateSmoother,
+    draw_pass_overlay,
+)
 
 
 FRAME_HISTOGRAM_CORRELATION_THRESHOLD = 0.5
@@ -551,10 +556,12 @@ def run_overlay_pipeline(
     writer: cv2.VideoWriter | None = None
     top_clips: list[tuple[float, int]] = []
     frames_written = 0
+    frames_analyzed = 0
     active_possession_key: tuple[int, str] | None = None
     possession_id = 0
     last_tactical_frame = True
     coordinate_smoother = PixelCoordinateSmoother()
+    pass_target_stabilizer = PassTargetStabilizer(holdover_frames=3)
     player_track_filter = PlayerTrackFilter()
     previous_frame_histogram: np.ndarray | None = None
     active_possession: PossessionFrame | None = None
@@ -597,6 +604,8 @@ def run_overlay_pipeline(
 
                 frame_index = start_frame + frames_written
                 should_process = frames_written % stride == 0
+                if should_process:
+                    frames_analyzed += 1
                 current_frame_histogram = _frame_histogram(frame)
                 frame_correlation = (
                     cv2.compareHist(
@@ -654,6 +663,7 @@ def run_overlay_pipeline(
                             possession_id = detections.possession_id
                             if possession_id != previous_possession_id:
                                 active_scores = None
+                                pass_target_stabilizer.reset()
                             if possession is not None:
                                 active_possession_key = (
                                     possession.carrier_team_id,
@@ -667,6 +677,7 @@ def run_overlay_pipeline(
                             if possession_key != active_possession_key:
                                 possession_id += 1
                                 active_scores = None
+                                pass_target_stabilizer.reset()
                             active_possession_key = possession_key
                         else:
                             active_possession_key = None
@@ -712,6 +723,7 @@ def run_overlay_pipeline(
                             if possession_key != active_possession_key:
                                 possession_id += 1
                                 active_scores = None
+                                pass_target_stabilizer.reset()
                             active_possession_key = possession_key
                             active_possession = possession
                             active_carrier_track_id = None
@@ -730,11 +742,20 @@ def run_overlay_pipeline(
 
                 if not last_tactical_frame:
                     coordinate_smoother.reset()
+                    pass_target_stabilizer.reset()
 
                 if possession is not None and last_tactical_frame:
                     scores = _score_possession(possession, scorer_result, mode)
-                    if scores is not None:
-                        active_scores = scores
+                if should_process:
+                    stabilized_scores = pass_target_stabilizer.update(
+                        scores if scores is not None else pd.DataFrame(),
+                        top_k,
+                    )
+                    active_scores = (
+                        stabilized_scores
+                        if not stabilized_scores.empty
+                        else None
+                    )
 
                 if scores is not None and possession is not None:
                     _write_pass_scores(
@@ -754,7 +775,7 @@ def run_overlay_pipeline(
 
                 if last_tactical_frame:
                     overlay_possession = possession or active_possession
-                    overlay_scores = scores if scores is not None else active_scores
+                    overlay_scores = active_scores
                     overlay_carrier = (
                         overlay_possession.carrier
                         if overlay_possession is not None
@@ -817,6 +838,15 @@ def run_overlay_pipeline(
             end_frame=start_frame + frames_written - 1,
         )
 
+    summary_path = output_path.with_name(f"{output_path.stem}_summary.png")
+    pass_scores = pd.read_csv(score_path)
+    summary = generate_clip_summary(
+        pass_scores,
+        fps,
+        summary_path,
+        total_frames_analyzed=frames_analyzed,
+    )
+    print_clip_summary(summary)
     return frames_written
 
 
