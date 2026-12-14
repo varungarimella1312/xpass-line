@@ -33,10 +33,21 @@
 
 ### Step 6: Video Overlay Pipeline (Done)
 - Created `src/xpass_line/vision/homography.py` for pitch-to-pixel homography estimation, keypoint loading, and coordinate projection.
+- Added exponential homography smoothing with tactical-frame resets and frame-indexed JSON keyframe calibration fallback.
 - Created `src/xpass_line/viz/video_overlay.py` using OpenCV to draw pass arrows, target markers, and `0-100` score badges on video frames.
-- Created `src/xpass_line/pipelines/run_video_overlay.py` with a modular `PossessionProvider` interface and CLI entrypoint (`--input-video`, `--output-video`, `--calibration`, `--mode`, `--top-k`).
+- Updated `src/xpass_line/pipelines/run_video_overlay.py` to stream video with bounded memory, score detected teammates, write per-possession CSV scores, skip non-tactical overlays, and optionally export top clips.
+- Added CLI controls for start time, duration, processing stride, and inference device.
 
 ### Step 7: Passing-Lane & Detector Integration (In Progress)
 - Added YOLOv8 + ByteTrack player and ball detection, team clustering, carrier association, and tactical-frame filtering in `src/xpass_line/vision/detector_tracker.py`.
-- Integrate detector outputs into `PossessionProvider`.
+- Locked LAB jersey-color centroids for each tactical shot and reset them on non-tactical frames.
+- Added configurable low ball confidence (`0.08`) and inference image size (`1280`), with up to eight tactical-frame ball/carrier holdover.
+- Connected detector outputs to possession state and the video scoring pipeline.
+- Added `--fallback-carrier` for testing pass scoring when ball/carrier detection is unavailable.
+- Added three-frame carrier-switch confirmation, up to ten tactical-frame possession holdover, and stable possession IDs in pass-score CSV rows and the HUD.
+- Filtered referee/linesman-like outliers with a LAB jersey-color distance limit, rejected weak team clusters, and cached each track's team assignment to prevent tactical-frame flips.
+- Increased nearest-ball carrier association radius and retained the active possession, defender distance, and pass lanes across brief tactical gaps and stride-skipped frames; a frame histogram cut check clears the carryover before rendering a new shot.
+- Added tactical-frame EMA smoothing for player feet and projected pass endpoints, resetting coordinate history whenever the frame is non-tactical.
+- Reworked tactical video rendering with clipped pixel projections, team-colored foot rings, a carrier/nearest-opponent tag, dark-backed one-decimal score pills, and a semi-transparent mode/possession/best-score HUD.
+- Verified official-color rejection, centroid/track team stability, carrier debounce and holdover, EMA/reset behavior, active overlays across stride gaps, imports, CLI help, and synthetic CSV output.
 - Add passing-lane corridor defender counts between carrier and receiver.

@@ -11,6 +11,12 @@ from ultralytics.engine.results import Results
 
 
 Device = Literal["mps", "cuda", "cpu"]
+PLAYER_CONFIDENCE_THRESHOLD = 0.25
+MAX_TEAM_COLOR_DISTANCE_LAB = 48.0
+MAX_BALL_HOLDOVER_FRAMES = 8
+CARRIER_SWITCH_CONFIRMATION_FRAMES = 3
+MAX_CARRIER_HOLDOVER_FRAMES = 10
+DEFAULT_CARRIER_DISTANCE_THRESHOLD_PX = 90.0
 
 
 @dataclass(frozen=True)
@@ -31,6 +37,8 @@ class FrameDetections:
     ball_pixel: tuple[int, int] | None
     ball_carrier_id: int | None
     is_tactical_frame: bool
+    ball_is_held: bool = False
+    possession_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -50,7 +58,10 @@ class DetectorTracker:
         stride: int = 1,
         min_visible_players: int = 8,
         histogram_correlation_threshold: float = 0.5,
-        carrier_distance_threshold_px: float = 40.0,
+        carrier_distance_threshold_px: float = DEFAULT_CARRIER_DISTANCE_THRESHOLD_PX,
+        ball_confidence_threshold: float = 0.08,
+        imgsz: int = 1280,
+        ball_holdover_frames: int = MAX_BALL_HOLDOVER_FRAMES,
     ) -> None:
         if device not in ("mps", "cuda", "cpu"):
             raise ValueError("device must be one of: 'mps', 'cuda', or 'cpu'.")
@@ -62,15 +73,36 @@ class DetectorTracker:
             raise ValueError("histogram_correlation_threshold must be between -1 and 1.")
         if carrier_distance_threshold_px < 0:
             raise ValueError("carrier_distance_threshold_px cannot be negative.")
+        if not 0.0 <= ball_confidence_threshold <= 1.0:
+            raise ValueError("ball_confidence_threshold must be between 0 and 1.")
+        if imgsz < 1:
+            raise ValueError("imgsz must be at least 1.")
+        if not 0 <= ball_holdover_frames <= MAX_BALL_HOLDOVER_FRAMES:
+            raise ValueError(
+                f"ball_holdover_frames must be between 0 and {MAX_BALL_HOLDOVER_FRAMES}."
+            )
 
         self.device = device
         self.stride = stride
         self.min_visible_players = min_visible_players
         self.histogram_correlation_threshold = histogram_correlation_threshold
         self.carrier_distance_threshold_px = carrier_distance_threshold_px
+        self.ball_confidence_threshold = ball_confidence_threshold
+        self.imgsz = imgsz
+        self.ball_holdover_frames = ball_holdover_frames
         self.model = YOLO(model_path)
         self._class_ids = self._find_detection_classes(self.model.names)
         self._previous_histogram: np.ndarray | None = None
+        self._last_ball_pixel: tuple[int, int] | None = None
+        self._last_ball_carrier_id: int | None = None
+        self._ball_holdover_age = 0
+        self._team_color_centroids: np.ndarray | None = None
+        self._track_team_ids: dict[int, int] = {}
+        self._current_carrier_id: int | None = None
+        self._pending_carrier_id: int | None = None
+        self._pending_carrier_frames = 0
+        self._carrier_missing_frames = 0
+        self._possession_id = 0
 
     def track_video(self, video_path: str | Path) -> list[FrameDetections]:
         """Track players and the ball on every stride-th frame of a video."""
@@ -79,6 +111,10 @@ class DetectorTracker:
             raise FileNotFoundError(f"Could not open input video: {video_path}")
 
         self._previous_histogram = None
+        self._reset_ball_holdover()
+        self._reset_team_classification()
+        self._reset_carrier_stability()
+        self._possession_id = 0
         detections: list[FrameDetections] = []
         frame_index = 0
         try:
@@ -94,6 +130,10 @@ class DetectorTracker:
 
         return detections
 
+    def process_frame(self, frame: np.ndarray, frame_index: int) -> FrameDetections:
+        """Track one caller-selected frame while retaining ByteTrack state."""
+        return self._track_frame(frame, frame_index)
+
     def _track_frame(self, frame: np.ndarray, frame_index: int) -> FrameDetections:
         if frame.ndim != 3 or frame.shape[2] != 3 or frame.size == 0:
             raise ValueError("Each frame must be a non-empty three-channel image.")
@@ -103,19 +143,43 @@ class DetectorTracker:
             persist=True,
             tracker="bytetrack.yaml",
             device=self.device,
+            imgsz=self.imgsz,
+            conf=min(PLAYER_CONFIDENCE_THRESHOLD, self.ball_confidence_threshold),
             classes=list(self._class_ids.values()),
             verbose=False,
         )
-        players, visible_player_count, ball_pixel = self._extract_detections(results[0])
-        tracked_players = self._assign_teams(frame, players)
-        carrier_id = self._find_ball_carrier(tracked_players, ball_pixel)
+        players, visible_player_count, detected_ball_pixel = self._extract_detections(
+            results[0]
+        )
         histogram_correlation = self._compare_histogram(frame)
-        is_tactical_frame = (
+        tactical_candidate = (
             visible_player_count >= self.min_visible_players
             and (
                 histogram_correlation is None
                 or histogram_correlation >= self.histogram_correlation_threshold
             )
+        )
+        tracked_players = self._assign_teams(frame, players, tactical_candidate)
+        is_tactical_frame = (
+            tactical_candidate
+            and len(tracked_players) >= self.min_visible_players
+        )
+        if tactical_candidate and not is_tactical_frame:
+            self._reset_team_classification()
+            tracked_players = []
+        detected_carrier_id = self._find_ball_carrier(
+            tracked_players,
+            detected_ball_pixel,
+        )
+        ball_pixel, detected_carrier_id, ball_is_held = self._apply_ball_holdover(
+            detected_ball_pixel,
+            detected_carrier_id,
+            is_tactical_frame,
+        )
+        carrier_id, possession_id = self._stabilize_carrier(
+            detected_carrier_id,
+            ball_is_held,
+            is_tactical_frame,
         )
         return FrameDetections(
             frame_index=frame_index,
@@ -123,6 +187,8 @@ class DetectorTracker:
             ball_pixel=ball_pixel,
             ball_carrier_id=carrier_id,
             is_tactical_frame=is_tactical_frame,
+            ball_is_held=ball_is_held,
+            possession_id=possession_id,
         )
 
     def _extract_detections(
@@ -154,6 +220,8 @@ class DetectorTracker:
             class_name = name_by_id.get(int(class_id))
             x1, y1, x2, y2 = (int(round(float(value))) for value in box)
             if class_name == "person":
+                if confidence < PLAYER_CONFIDENCE_THRESHOLD:
+                    continue
                 visible_player_count += 1
                 if track_id >= 0:
                     tracked_players.append(
@@ -164,6 +232,8 @@ class DetectorTracker:
                         )
                     )
             elif class_name == "ball":
+                if confidence < self.ball_confidence_threshold:
+                    continue
                 ball_candidates.append(
                     (
                         float(confidence),
@@ -174,11 +244,94 @@ class DetectorTracker:
         ball_pixel = max(ball_candidates, key=lambda item: item[0])[1] if ball_candidates else None
         return tracked_players, visible_player_count, ball_pixel
 
+    def _apply_ball_holdover(
+        self,
+        detected_ball_pixel: tuple[int, int] | None,
+        detected_carrier_id: int | None,
+        is_tactical_frame: bool,
+    ) -> tuple[tuple[int, int] | None, int | None, bool]:
+        if not is_tactical_frame:
+            self._reset_ball_holdover()
+            return None, None, False
+
+        if detected_ball_pixel is not None:
+            self._last_ball_pixel = detected_ball_pixel
+            self._last_ball_carrier_id = detected_carrier_id
+            self._ball_holdover_age = 0
+            return detected_ball_pixel, detected_carrier_id, False
+
+        self._ball_holdover_age += 1
+        if self._last_ball_pixel is not None and self._ball_holdover_age <= self.ball_holdover_frames:
+            return self._last_ball_pixel, self._last_ball_carrier_id, True
+
+        self._reset_ball_holdover()
+        return None, None, False
+
+    def _reset_ball_holdover(self) -> None:
+        self._last_ball_pixel = None
+        self._last_ball_carrier_id = None
+        self._ball_holdover_age = 0
+
+    def _stabilize_carrier(
+        self,
+        observed_carrier_id: int | None,
+        ball_is_held: bool,
+        is_tactical_frame: bool,
+    ) -> tuple[int | None, int | None]:
+        if not is_tactical_frame:
+            self._reset_carrier_stability()
+            return None, None
+
+        if ball_is_held or observed_carrier_id is None:
+            self._pending_carrier_id = None
+            self._pending_carrier_frames = 0
+            if self._current_carrier_id is None:
+                return None, None
+            self._carrier_missing_frames += 1
+            if self._carrier_missing_frames <= MAX_CARRIER_HOLDOVER_FRAMES:
+                return self._current_carrier_id, self._possession_id
+            self._reset_carrier_stability()
+            return None, None
+
+        self._carrier_missing_frames = 0
+        if self._current_carrier_id is None:
+            self._current_carrier_id = observed_carrier_id
+            self._possession_id += 1
+            return self._current_carrier_id, self._possession_id
+
+        if observed_carrier_id == self._current_carrier_id:
+            self._pending_carrier_id = None
+            self._pending_carrier_frames = 0
+            return self._current_carrier_id, self._possession_id
+
+        if observed_carrier_id == self._pending_carrier_id:
+            self._pending_carrier_frames += 1
+        else:
+            self._pending_carrier_id = observed_carrier_id
+            self._pending_carrier_frames = 1
+
+        if self._pending_carrier_frames >= CARRIER_SWITCH_CONFIRMATION_FRAMES:
+            self._current_carrier_id = observed_carrier_id
+            self._pending_carrier_id = None
+            self._pending_carrier_frames = 0
+            self._possession_id += 1
+        return self._current_carrier_id, self._possession_id
+
+    def _reset_carrier_stability(self) -> None:
+        self._current_carrier_id = None
+        self._pending_carrier_id = None
+        self._pending_carrier_frames = 0
+        self._carrier_missing_frames = 0
+
     def _assign_teams(
         self,
         frame: np.ndarray,
         players: list[_TrackedPlayer],
+        is_tactical_frame: bool,
     ) -> list[PlayerDetection]:
+        if not is_tactical_frame:
+            self._reset_team_classification()
+            return []
         if not players:
             return []
 
@@ -188,32 +341,53 @@ class DetectorTracker:
             self._jersey_color(player.box, lab_frame, hsv_frame)
             for player in players
         ]
-        if len(colors) < 2:
-            team_ids = [0] * len(colors)
-        else:
-            clusterer = KMeans(n_clusters=2, n_init=10, random_state=0)
-            cluster_labels = clusterer.fit_predict(np.asarray(colors, dtype=np.float64))
-            ordered_clusters = sorted(
-                range(2),
-                key=lambda cluster_id: tuple(
-                    float(channel)
-                    for channel in clusterer.cluster_centers_[cluster_id]
-                ),
-            )
-            team_by_cluster = {
-                cluster_id: team_id
-                for team_id, cluster_id in enumerate(ordered_clusters)
-            }
-            team_ids = [team_by_cluster[int(label)] for label in cluster_labels]
+        color_array = np.asarray(colors, dtype=np.float64)
+        if self._team_color_centroids is None and np.unique(color_array, axis=0).shape[0] >= 2:
+            self._team_color_centroids = self._cluster_team_centroids(color_array)
+        if self._team_color_centroids is None:
+            return []
 
-        return [
-            PlayerDetection(
-                track_id=player.track_id,
-                foot_pixel=player.foot_pixel,
-                team_id=team_id,
+        distances = np.linalg.norm(
+            color_array[:, None, :] - self._team_color_centroids[None, :, :],
+            axis=2,
+        )
+        assigned_players: list[PlayerDetection] = []
+        for player, player_distances in zip(players, distances, strict=True):
+            nearest_team_id = int(np.argmin(player_distances))
+            stable_team_id = self._track_team_ids.get(player.track_id)
+            team_id = nearest_team_id if stable_team_id is None else stable_team_id
+            if player_distances[team_id] > MAX_TEAM_COLOR_DISTANCE_LAB:
+                continue
+            self._track_team_ids[player.track_id] = team_id
+            assigned_players.append(
+                PlayerDetection(
+                    track_id=player.track_id,
+                    foot_pixel=player.foot_pixel,
+                    team_id=team_id,
+                )
             )
-            for player, team_id in zip(players, team_ids, strict=True)
-        ]
+        return assigned_players
+
+    def _reset_team_classification(self) -> None:
+        self._team_color_centroids = None
+        self._track_team_ids.clear()
+
+    @staticmethod
+    def _cluster_team_centroids(colors: np.ndarray) -> np.ndarray | None:
+        clusterer = KMeans(n_clusters=2, n_init=10, random_state=0)
+        clusterer.fit(colors)
+        minimum_support = max(2, math.ceil(len(colors) * 0.15))
+        cluster_sizes = np.bincount(clusterer.labels_, minlength=2)
+        if np.any(cluster_sizes < minimum_support):
+            return None
+        centroids = clusterer.cluster_centers_
+        if np.unique(centroids, axis=0).shape[0] < 2:
+            return None
+        order = sorted(
+            range(2),
+            key=lambda index: tuple(float(channel) for channel in centroids[index]),
+        )
+        return centroids[order]
 
     @staticmethod
     def _jersey_color(
