@@ -58,6 +58,11 @@
 - Tuned projected pixel-coordinate EMA smoothing to alpha `0.30` with three-frame coordinate history retention, and held top-K pass targets through up to three tactical score/rank flickers.
 - Refined pass rays and score pills with consistent anti-aliased line weight, carrier-label and goal-line collision avoidance, and frame-clamped text boxes.
 - Added raw plus three-sample EMA timeline series to the summary chart and separated selected top pass windows by at least one second.
+- Increased projected player/carrier/teammate coordinate EMA strength to alpha `0.20`; applied a `2.5 px` deadband to non-carrier player feet and pill anchors.
+- Stabilized the displayed top-K pass-target order when challenger scores are within `2.0` points, retaining selected targets for up to four tactical frames and releasing them when the score gap is larger.
+- Reserved the top-right HUD bounds during carrier and pass-pill placement, smoothing badge anchors while keeping the fitted text and pill bounds within the video frame.
 - Verified dark/white/grey official-color rejection, centroid/track team stability, pitch/turf rejection, three-frame track maturity, persistent touchline exclusion and ball-participation exemption, carrier debounce and holdover, EMA/reset behavior, active overlays across stride gaps, imports, CLI help, and synthetic CSV output.
-- Verified summary metrics, empty-report generation, top-two completion badges, 15-frame possession holdover, target flicker retention, bounded badge placement, top-window separation, CLI help, and automatic MP4/CSV/PNG output with a short synthetic video.
+- Verified coordinate EMA/deadband behavior, tied-score target retention and release, badge/HUD separation and frame bounds, imports, CLI help, and automatic MP4/CSV/PNG output with a short synthetic video.
+- Finalized the portfolio README with project capabilities, pipeline architecture, installation and CLI quickstart, sample clip summaries, and the tracked source tree.
+- Copied the latest processed summary chart to `assets/demo_summary.png` as a Git-trackable README showcase asset; kept local data, virtual environments, Python caches, and MP4/MOV media ignored.
 - Add passing-lane corridor defender counts between carrier and receiver.
